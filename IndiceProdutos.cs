@@ -73,10 +73,12 @@ public class IndiceProdutos
         long quantidade = ArquivoProdutos.Contar(caminhoProdutos);
         long fimBloco = Math.Min(inicioBloco + Intervalo, quantidade);
 
-        // Ler usa Seek para acessar cada registro do bloco no arquivo de dados.
+        // Abre os dados uma vez, pula para o bloco e lê seus registros em sequência.
+        using BinaryReader dados = new BinaryReader(File.OpenRead(caminhoProdutos));
+        dados.BaseStream.Seek(inicioBloco * ArquivoProdutos.TamanhoRegistro, SeekOrigin.Begin);
         for (long posicao = inicioBloco; posicao < fimBloco; posicao++)
         {
-            Produto produto = ArquivoProdutos.Ler(caminhoProdutos, posicao);
+            Produto produto = ArquivoProdutos.LerRegistro(dados);
             if (produto.Id == id)
                 return produto;
 

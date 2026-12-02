@@ -31,6 +31,13 @@ O projeto acompanha uma amostra pronta em `dados/`. Não é necessário importar
 6 - Remover registro
 7 - Consultas por produto
 8 - Esvaziar a base (todos os produtos e acessos)
+9 - Construir ou reconstruir a árvore B de produtos
+10 - Construir ou reconstruir a hash de acessos por produto
+11 - Buscar produto pela árvore B
+12 - Buscar acessos de um produto pela hash
+13 - Comparar índice parcial e árvore B
+14 - Comparar varredura e hash
+15 - Ativar ou consultar criptografia AES-GCM dos acessos
 0 - Sair
 ```
 
@@ -498,7 +505,7 @@ Esses resultados podem mudar se a base for modificada pelo menu.
 - A importação inicial recebe um ou dois CSVs e um limite por arquivo. O menu junta os arquivos em uma base inicialmente vazia, mas não continua uma importação em uma base já preenchida.
 - Inserções e remoções podem deslocar muitos registros. A importação de milhões de eventos por essa estratégia será lenta, embora use pouca memória.
 - Reconstruir todo o índice após cada alteração individual é simples, mas acrescenta trabalho. Durante a importação, a reconstrução é feita ao terminar.
-- Não há banco de dados, árvore B, área de overflow, exclusão lógica ou mecanismo de transação. Uma interrupção durante um deslocamento pode deixar a operação incompleta.
+- Uma interrupção durante um deslocamento pode deixar a operação incompleta. A escrita dos registros ocorre diretamente no arquivo.
 - Os limites dos campos de texto são em bytes. Um valor maior é recusado, em vez de aumentar o registro.
 - As buscas dependem de os arquivos serem mantidos ordenados pelas funções do programa. A conferência inicial do índice não é uma validação completa de cada byte dos dados.
 
@@ -517,3 +524,26 @@ O projeto foi compilado sem avisos ou erros e testado em cópias separadas dos a
 A ampliação da amostra combina outubro e novembro: são 7.510 produtos únicos e 20.000 acessos. A conferência dessa base verifica os campos contra os dois CSVs, a continuidade dos IDs entre os meses, os produtos repetidos e os índices reconstruídos.
 
 Os scripts usados na conferência ficaram fora do código entregue, para manter o projeto acadêmico simples.
+
+## 18. Parte 2 — Índices em memória
+
+A árvore B indexa `Produto.Id` em `produtos.bin`. A página lógica corresponde a 17 registros da Parte 1, ou `17 × 175 = 2.975` bytes. Com 8 bytes de cabeçalho lógico, 16 por entrada (ID e endereço) e 8 por referência a um filho, o maior grau mínimo que cabe é `t = 62`. Um nó interno cheio tem 123 chaves, 124 filhos e usa `8 + 123 × 16 + 124 × 8 = 2.968` bytes no modelo lógico. Na divisão, a mediana sobe ao pai e cada lado conserva 61 chaves. A busca usa pesquisa binária dentro de cada nó e recupera o produto no endereço encontrado com `Seek`.
+
+Se a base de produtos já contém IDs repetidos, a árvore conserva o primeiro endereço de cada ID, seguindo a regra da importação. A montagem lê o arquivo em sequência.
+
+A tabela hash indexa `Acesso.ProdutoId` em `acessos.bin`. A função usa o resto da divisão do ID pelo número de posições. IDs distintos na mesma posição ficam em uma cadeia, e cada ID mantém a lista de endereços dos seus acessos. A capacidade é o menor primo maior ou igual ao teto de `quantidade de acessos / 0,75`, com mínimo de três posições. O número de acessos é um limite superior para a quantidade de produtos distintos. A capacidade permanece fixa entre reconstruções.
+
+Use **9** e **10** para construir os índices separadamente e anotar o tempo em milissegundos. O menu mantém o estado de cada índice. Uma alteração em produtos desatualiza a árvore, e uma alteração em acessos desatualiza a hash. Após uma ou mais alterações, escolha a opção de construção correspondente para liberar a consulta de novo e medir a reconstrução. Os índices parciais da Parte 1 continuam disponíveis no disco.
+
+Nas opções **13** e **14**, informe cinco IDs de produto distintos, incluindo um ausente se quiser medir esse caso. A opção 13 compara a leitura de um produto pelo índice parcial e pela árvore B. A opção 14 compara a recuperação dos acessos de um produto por varredura sequencial e pela hash. O programa confere se os resultados coincidem e mostra a mediana de cinco repetições por ID. A busca e a leitura dos registros entram no tempo de cada consulta. Construção, conferência e impressão são operações separadas.
+
+## 19. Criptografia do arquivo de acessos
+
+O projeto usa AES-GCM para proteger o conteúdo de `dados/acessos.bin` armazenado no disco. A criptografia é simétrica, adequada ao fluxo em que o mesmo programa grava e lê a base mediante uma senha. O GCM autentica o conteúdo cifrado antes de liberar os dados para consulta.
+
+1. Escolha a opção **15**, defina uma senha com pelo menos 12 caracteres e confirme. Guarde a senha para as próximas execuções. O programa só substitui `acessos.bin` depois de concluir a gravação da versão cifrada.
+2. Nas próximas aberturas, informe a senha ao iniciar. O programa autentica e descriptografa todo o arquivo para uma cópia temporária em disco antes de preparar os índices. Cada acesso recupera seus 56 bytes, e as consultas usam `Seek` na cópia temporária.
+3. Ao importar, inserir, remover ou esvaziar os acessos, o programa grava uma nova versão cifrada. O arquivo temporário em claro é removido no encerramento normal. Durante a sessão, proteja o acesso à sua conta do sistema. O índice parcial de acessos guarda os IDs e as posições, e o arquivo de produtos segue em formato binário comum.
+4. Para remover a criptografia, abra a base com a senha atual e escolha **16**. A opção grava os mesmos registros em `dados/acessos.bin` no formato binário original. Para ativar de novo e escolher uma senha, use **15**.
+
+O arquivo é cifrado internamente em blocos de até 64 KiB para limitar o uso de memória. Cada gravação gera um novo sal para derivar a chave AES de 256 bits por PBKDF2 com HMAC-SHA-256. Cada bloco inclui seu *nonce* e sua etiqueta de autenticação. O cabeçalho e a posição do bloco também são autenticados. A senha fica fora do arquivo e do repositório. A opção **15** mostra os tamanhos da base binária e do arquivo cifrado.

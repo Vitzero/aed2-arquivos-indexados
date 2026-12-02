@@ -133,18 +133,29 @@ public class ArquivoProdutos
     // A posição começa em zero: 0 é o primeiro registro, 1 é o segundo.
     public static Produto Ler(string caminho, long posicao)
     {
+        if (posicao < 0 || posicao > long.MaxValue / TamanhoRegistro)
+            throw new ArgumentOutOfRangeException(nameof(posicao), "Posição de produto inexistente.");
+
+        return LerNoEndereco(caminho, posicao * TamanhoRegistro);
+    }
+
+    internal static Produto LerNoEndereco(string caminho, long endereco)
+    {
         using FileStream arquivo = new FileStream(caminho, FileMode.Open, FileAccess.Read);
         using BinaryReader leitor = new BinaryReader(arquivo);
 
         if (arquivo.Length % TamanhoRegistro != 0)
             throw new InvalidDataException("O arquivo contém um registro incompleto.");
 
-        long quantidade = arquivo.Length / TamanhoRegistro;
-        if (posicao < 0 || posicao >= quantidade)
-            throw new ArgumentOutOfRangeException(nameof(posicao), "Posição de produto inexistente.");
+        if (endereco < 0 || endereco >= arquivo.Length || endereco % TamanhoRegistro != 0)
+            throw new ArgumentOutOfRangeException(nameof(endereco), "Posição de produto inexistente.");
 
-        arquivo.Seek(posicao * TamanhoRegistro, SeekOrigin.Begin);
+        arquivo.Seek(endereco, SeekOrigin.Begin);
+        return LerRegistro(leitor);
+    }
 
+    internal static Produto LerRegistro(BinaryReader leitor)
+    {
         Produto produto = new Produto();
         produto.Id = leitor.ReadInt64();
         produto.Categoria = Encoding.UTF8.GetString(leitor.ReadBytes(TamanhoCategoria)).TrimEnd(' ');

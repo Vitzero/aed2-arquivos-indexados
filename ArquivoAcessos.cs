@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 
 public class ArquivoAcessos
@@ -136,27 +137,69 @@ public class ArquivoAcessos
     // A posição começa em zero, assim como no arquivo de produtos.
     public static Acesso Ler(string caminho, long posicao)
     {
-        using FileStream arquivo = new FileStream(caminho, FileMode.Open, FileAccess.Read);
-        using BinaryReader leitor = new BinaryReader(arquivo);
-
-        if (arquivo.Length % TamanhoRegistro != 0)
-            throw new InvalidDataException("O arquivo contém um registro incompleto.");
-
-        long quantidade = arquivo.Length / TamanhoRegistro;
-        if (posicao < 0 || posicao >= quantidade)
+        using FileStream arquivo = File.OpenRead(caminho);
+        long tamanho = ObterTamanhoValido(arquivo);
+        if (posicao < 0 || posicao >= tamanho / TamanhoRegistro)
             throw new ArgumentOutOfRangeException(nameof(posicao), "Posição de acesso inexistente.");
 
         arquivo.Seek(posicao * TamanhoRegistro, SeekOrigin.Begin);
+        byte[] registro = new byte[TamanhoRegistro];
+        arquivo.ReadExactly(registro);
+        return DecodificarRegistro(registro);
+    }
 
-        Acesso acesso = new Acesso();
-        acesso.Id = leitor.ReadInt64();
-        acesso.ProdutoId = leitor.ReadInt64();
-        acesso.UsuarioId = leitor.ReadInt64();
-        acesso.TipoEvento = Encoding.UTF8.GetString(leitor.ReadBytes(TamanhoTipoEvento)).TrimEnd(' ');
-        acesso.DataHora = Encoding.UTF8.GetString(leitor.ReadBytes(TamanhoDataHora)).TrimEnd(' ');
+    public static IEnumerable<Acesso> BuscarPorProduto(string caminho, long produtoId)
+    {
+        using FileStream arquivo = File.OpenRead(caminho);
+        long tamanho = ObterTamanhoValido(arquivo);
+        byte[] registro = new byte[TamanhoRegistro];
+        while (arquivo.Position < tamanho)
+        {
+            arquivo.ReadExactly(registro);
+            if (LerChaveProduto(registro) == produtoId)
+                yield return DecodificarRegistro(registro);
+        }
+    }
 
-        if (leitor.ReadByte() != (byte)'\n')
+    internal static IEnumerable<Acesso> LerNosEnderecos(string caminho, IEnumerable<long> enderecos)
+    {
+        using FileStream arquivo = File.OpenRead(caminho);
+        ObterTamanhoValido(arquivo);
+        byte[] registro = new byte[TamanhoRegistro];
+        foreach (long endereco in enderecos)
+        {
+            arquivo.Seek(endereco, SeekOrigin.Begin);
+            arquivo.ReadExactly(registro);
+            yield return DecodificarRegistro(registro);
+        }
+    }
+
+    internal static long LerChaveProduto(ReadOnlySpan<byte> registro)
+    {
+        if (registro[^1] != (byte)'\n')
             throw new InvalidDataException("Final de registro inválido.");
+
+        return BinaryPrimitives.ReadInt64LittleEndian(registro[sizeof(long)..]);
+    }
+
+    private static long ObterTamanhoValido(FileStream arquivo)
+    {
+        long tamanho = arquivo.Length;
+        if (tamanho % TamanhoRegistro != 0)
+            throw new InvalidDataException("O arquivo contém um registro incompleto.");
+
+        return tamanho;
+    }
+
+    private static Acesso DecodificarRegistro(ReadOnlySpan<byte> registro)
+    {
+        int inicioTipo = 3 * sizeof(long);
+        Acesso acesso = new Acesso();
+        acesso.Id = BinaryPrimitives.ReadInt64LittleEndian(registro);
+        acesso.ProdutoId = LerChaveProduto(registro);
+        acesso.UsuarioId = BinaryPrimitives.ReadInt64LittleEndian(registro[(2 * sizeof(long))..]);
+        acesso.TipoEvento = Encoding.UTF8.GetString(registro.Slice(inicioTipo, TamanhoTipoEvento)).TrimEnd(' ');
+        acesso.DataHora = Encoding.UTF8.GetString(registro.Slice(inicioTipo + TamanhoTipoEvento, TamanhoDataHora)).TrimEnd(' ');
 
         return acesso;
     }

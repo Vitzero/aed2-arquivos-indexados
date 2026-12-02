@@ -8,4 +8,8 @@ obj/
 # Os CSVs originais são grandes e ficam fora da entrega.
 *.csv
 
+# Controle de acesso e gravação temporária da criptografia
+/dados/.acessos.lock
+/dados/acessos.bin.*.tmp
+
 # Os arquivos finais em dados/ (.bin e .idx) devem entrar no repositório.

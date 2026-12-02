@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+
 // Mantém a mesma codificação nos textos digitados e mostrados no console.
 Console.InputEncoding = System.Text.Encoding.UTF8;
 Console.OutputEncoding = System.Text.Encoding.UTF8;
@@ -11,14 +14,34 @@ while (pastaProjeto != null && !File.Exists(Path.Combine(pastaProjeto.FullName, 
 string pastaDados = Path.Combine(pastaProjeto?.FullName ?? AppContext.BaseDirectory, "dados");
 Directory.CreateDirectory(pastaDados);
 string produtos = Path.Combine(pastaDados, "produtos.bin");
-string acessos = Path.Combine(pastaDados, "acessos.bin");
 string indiceProdutos = Path.Combine(pastaDados, "produtos.idx");
 string indiceAcessos = Path.Combine(pastaDados, "acessos.idx");
+
+AcessosCriptografados armazenamento;
+try
+{
+    armazenamento = new AcessosCriptografados(pastaDados, () => LerSenha("Senha da base de acessos: "));
+}
+catch (Exception erro) when (erro is IOException or InvalidDataException or UnauthorizedAccessException
+    or CryptographicException)
+{
+    Console.Error.WriteLine($"Não foi possível abrir a base de acessos: {erro.Message}");
+    Environment.ExitCode = 1;
+    return;
+}
+
+using var sessaoAcessos = armazenamento;
+string acessos = armazenamento.CaminhoDados;
 
 // OpenOrCreate cria somente o que ainda não existe, sem apagar os dados.
 using (FileStream arquivo = new FileStream(produtos, FileMode.OpenOrCreate)) { }
 using (FileStream arquivo = new FileStream(acessos, FileMode.OpenOrCreate)) { }
 PrepararIndices();
+
+ArvoreBProdutos? arvoreProdutos = null;
+HashAcessosPorProduto? hashAcessos = null;
+bool arvoreAtualizada = false;
+bool hashAtualizada = false;
 
 bool continuar = true;
 while (continuar)
@@ -32,6 +55,14 @@ while (continuar)
     Console.WriteLine("6 - Remover registro");
     Console.WriteLine("7 - Consultas por produto");
     Console.WriteLine("8 - Esvaziar a base (todos os produtos e acessos)");
+    Console.WriteLine("9 - Construir ou reconstruir a árvore B de produtos");
+    Console.WriteLine("10 - Construir ou reconstruir a hash de acessos por produto");
+    Console.WriteLine("11 - Buscar produto pela árvore B");
+    Console.WriteLine("12 - Buscar acessos de um produto pela hash");
+    Console.WriteLine("13 - Comparar índice parcial e árvore B");
+    Console.WriteLine("14 - Comparar varredura e hash");
+    Console.WriteLine("15 - Ativar ou consultar criptografia AES-GCM dos acessos");
+    Console.WriteLine("16 - Desativar criptografia dos acessos");
     Console.WriteLine("0 - Sair");
     Console.Write("Opção: ");
     string opcao = Console.ReadLine() ?? "0";
@@ -64,20 +95,53 @@ while (continuar)
             case "8":
                 EsvaziarBase();
                 break;
+            case "9":
+                ConstruirArvore();
+                break;
+            case "10":
+                ConstruirHash();
+                break;
+            case "11":
+                BuscarNaArvore();
+                break;
+            case "12":
+                BuscarNaHash();
+                break;
+            case "13":
+                if (IndicePronto(arvoreProdutos != null, arvoreAtualizada, "A árvore B", 9))
+                    ComparacaoIndices.Produtos(produtos, indiceProdutos, arvoreProdutos!, LerIdsComparacao());
+                break;
+            case "14":
+                if (IndicePronto(hashAcessos != null, hashAtualizada, "A hash", 10))
+                    ComparacaoIndices.Acessos(acessos, hashAcessos!, LerIdsComparacao());
+                break;
+            case "15":
+                ProtegerAcessos();
+                break;
+            case "16":
+                DesprotegerAcessos();
+                break;
             case "0":
+                continuar = false;
                 IndiceProdutos.Criar(produtos, indiceProdutos);
                 IndiceAcessos.Criar(acessos, indiceAcessos);
                 Console.WriteLine("Índices salvos. Programa encerrado.");
-                continuar = false;
                 break;
             default:
                 Console.WriteLine("Opção inválida.");
                 break;
         }
     }
-    catch (Exception erro) when (erro is IOException || erro is ArgumentException || erro is FormatException)
+    catch (Exception erro) when (erro is IOException or InvalidDataException or UnauthorizedAccessException
+        or CryptographicException or ArgumentException or FormatException)
     {
         Console.WriteLine($"Não foi possível concluir: {erro.Message}");
+    }
+    catch (InvalidOperationException erro)
+    {
+        Console.Error.WriteLine(erro.Message);
+        Environment.ExitCode = 1;
+        break;
     }
 }
 
@@ -141,11 +205,19 @@ void Importar()
 
     try
     {
-        LeitorCsv.Importar(caminhosCsv, produtos, acessos, (int)limite);
+        armazenamento.Alterar(() =>
+        {
+            LeitorCsv.Importar(caminhosCsv, produtos, acessos, (int)limite);
+            return true;
+        });
     }
     finally
     {
         // Mesmo uma importação interrompida pode ter gravado alguns registros.
+        if (new FileInfo(produtos).Length > 0)
+            arvoreAtualizada = false;
+        if (new FileInfo(acessos).Length > 0)
+            hashAtualizada = false;
         IndiceProdutos.Criar(produtos, indiceProdutos);
         IndiceAcessos.Criar(acessos, indiceAcessos);
     }
@@ -214,7 +286,7 @@ void Inserir()
         if (!decimal.TryParse(Console.ReadLine(), out produto.Preco) || produto.Preco < 0)
             throw new ArgumentException("Preço inválido.");
 
-        inserido = ArquivoProdutos.Inserir(produtos, produto, indiceProdutos);
+        inserido = AlterarRegistro(tipo, () => ArquivoProdutos.Inserir(produtos, produto, indiceProdutos));
     }
     else
     {
@@ -234,7 +306,7 @@ void Inserir()
             System.Globalization.DateTimeStyles.None, out _))
             throw new ArgumentException("Data e hora inválidas.");
 
-        inserido = ArquivoAcessos.Inserir(acessos, acesso, indiceAcessos);
+        inserido = AlterarRegistro(tipo, () => ArquivoAcessos.Inserir(acessos, acesso));
     }
 
     Console.WriteLine(inserido ? "Registro inserido e índice atualizado." : "Esse ID já existe.");
@@ -244,12 +316,42 @@ void Remover()
 {
     string tipo = EscolherArquivo();
     long id = LerNumero("ID para remover: ");
-    bool removido = tipo == "1"
+    bool removido = AlterarRegistro(tipo, () => tipo == "1"
         ? ArquivoProdutos.Remover(produtos, id, indiceProdutos)
-        : ArquivoAcessos.Remover(acessos, id, indiceAcessos);
+        : ArquivoAcessos.Remover(acessos, id));
     Console.WriteLine(removido ? "Registro removido e índice atualizado." : "ID não encontrado.");
     if (removido && tipo == "1")
         Console.WriteLine("O histórico de acessos foi preservado.");
+}
+
+bool AlterarRegistro(string tipo, Func<bool> alterar)
+{
+    try
+    {
+        bool mudou = tipo == "2" ? armazenamento.Alterar(alterar) : alterar();
+        if (mudou)
+        {
+            DesatualizarIndiceEmMemoria(tipo);
+            if (tipo == "2")
+                IndiceAcessos.Criar(acessos, indiceAcessos);
+        }
+        return mudou;
+    }
+    catch (Exception erro) when (erro is IOException or InvalidDataException or UnauthorizedAccessException
+        or CryptographicException)
+    {
+        // Uma falha pode ocorrer depois de o arquivo de dados já ter sido alterado.
+        DesatualizarIndiceEmMemoria(tipo);
+        throw;
+    }
+}
+
+void DesatualizarIndiceEmMemoria(string tipo)
+{
+    if (tipo == "1")
+        arvoreAtualizada = false;
+    else
+        hashAtualizada = false;
 }
 
 void EsvaziarBase()
@@ -264,8 +366,14 @@ void EsvaziarBase()
     }
 
     // Create mantém os arquivos, mas reduz o conteúdo a zero bytes.
+    arvoreAtualizada = false;
+    hashAtualizada = false;
+    armazenamento.Alterar(() =>
+    {
+        using FileStream arquivo = new FileStream(acessos, FileMode.Create);
+        return true;
+    });
     using (FileStream arquivo = new FileStream(produtos, FileMode.Create)) { }
-    using (FileStream arquivo = new FileStream(acessos, FileMode.Create)) { }
     IndiceProdutos.Criar(produtos, indiceProdutos);
     IndiceAcessos.Criar(acessos, indiceAcessos);
     Console.WriteLine("Base esvaziada e índices recriados. Use a opção 1 para importar novamente.");
@@ -276,6 +384,132 @@ void Consultar()
     long id = LerNumero("ID do produto: ");
     Console.WriteLine($"Acessos: {Consultas.ContarAcessosPorProduto(acessos, id)}");
     Console.WriteLine($"Compras: {Consultas.ContarComprasPorProduto(acessos, id)}");
+}
+
+void ProtegerAcessos()
+{
+    if (!armazenamento.Ativo)
+    {
+        Console.WriteLine("O arquivo de acessos será cifrado. Guarde a senha para abrir a base nas próximas execuções.");
+        string senha = LerSenha("Escolha uma senha com pelo menos 12 caracteres: ");
+        if (senha.Length < 12)
+            throw new ArgumentException("A senha precisa ter pelo menos 12 caracteres.");
+        if (senha != LerSenha("Confirme a senha: "))
+            throw new ArgumentException("As senhas informadas são diferentes.");
+
+        armazenamento.Ativar(senha);
+        acessos = armazenamento.CaminhoDados;
+    }
+
+    long bytesBinario = new FileInfo(acessos).Length;
+    long bytesCifrados = new FileInfo(armazenamento.CaminhoPersistente).Length;
+    Console.WriteLine("Criptografia AES-GCM ativa em dados/acessos.bin.");
+    Console.WriteLine($"Tamanho binário: {bytesBinario:N0} bytes | Tamanho cifrado: {bytesCifrados:N0} bytes");
+}
+
+void DesprotegerAcessos()
+{
+    if (!armazenamento.Ativo)
+    {
+        Console.WriteLine("A criptografia dos acessos já está desativada.");
+        return;
+    }
+
+    try
+    {
+        armazenamento.Desativar();
+    }
+    finally
+    {
+        acessos = armazenamento.CaminhoDados;
+    }
+
+    Console.WriteLine("Criptografia desativada. Os acessos foram salvos em formato binário comum.");
+}
+
+string LerSenha(string mensagem)
+{
+    Console.Write(mensagem);
+    return Console.ReadLine() ?? "";
+}
+
+void ConstruirArvore()
+{
+    string operacao = arvoreProdutos == null ? "construída" : "reconstruída";
+    arvoreAtualizada = false;
+    Stopwatch cronometro = Stopwatch.StartNew();
+    arvoreProdutos = ArvoreBProdutos.Construir(produtos);
+    cronometro.Stop();
+    arvoreAtualizada = true;
+    Console.WriteLine($"Árvore B {operacao} em {cronometro.Elapsed.TotalMilliseconds:F4} ms.");
+    Console.WriteLine($"Produtos indexados: {arvoreProdutos.QuantidadeProdutos}. Página lógica de {ArvoreBProdutos.TamanhoPagina} bytes, com até {ArvoreBProdutos.MaximoChaves} chaves por nó.");
+}
+
+void ConstruirHash()
+{
+    string operacao = hashAcessos == null ? "construída" : "reconstruída";
+    hashAtualizada = false;
+    Stopwatch cronometro = Stopwatch.StartNew();
+    hashAcessos = HashAcessosPorProduto.Construir(acessos);
+    cronometro.Stop();
+    hashAtualizada = true;
+    Console.WriteLine($"Hash {operacao} em {cronometro.Elapsed.TotalMilliseconds:F4} ms.");
+    Console.WriteLine($"Posições: {hashAcessos.QuantidadePosicoes} | Produtos distintos: {hashAcessos.QuantidadeProdutos} | Acessos indexados: {hashAcessos.QuantidadeAcessos}");
+}
+
+void BuscarNaArvore()
+{
+    if (!IndicePronto(arvoreProdutos != null, arvoreAtualizada, "A árvore B", 9))
+        return;
+
+    long id = LerNumero("ID do produto: ");
+    Produto? produto = arvoreProdutos!.BuscarProduto(produtos, id);
+    if (produto == null)
+        Console.WriteLine("Produto não encontrado.");
+    else
+        MostrarProduto(produto);
+}
+
+void BuscarNaHash()
+{
+    if (!IndicePronto(hashAcessos != null, hashAtualizada, "A hash", 10))
+        return;
+
+    long id = LerNumero("ID do produto: ");
+    long total = 0;
+    foreach (Acesso acesso in hashAcessos!.BuscarAcessos(acessos, id))
+    {
+        MostrarAcesso(acesso);
+        total++;
+    }
+
+    Console.WriteLine($"Acessos encontrados: {total}");
+}
+
+bool IndicePronto(bool construido, bool atualizado, string nome, int opcao)
+{
+    if (!construido)
+        Console.WriteLine($"{nome} ainda precisa ser construída. Use a opção {opcao}.");
+    else if (!atualizado)
+        Console.WriteLine($"{nome} está desatualizada. Use a opção {opcao} para reconstruir.");
+
+    return construido && atualizado;
+}
+
+long[] LerIdsComparacao()
+{
+    Console.WriteLine("Informe cinco IDs de produto distintos. Inclua um ID ausente para comparar esse caso.");
+    long[] ids = new long[5];
+    for (int i = 0; i < ids.Length; i++)
+    {
+        long id = LerNumero($"ID {i + 1}: ");
+        if (Array.IndexOf(ids, id, 0, i) >= 0)
+            throw new ArgumentException("Cada ID deve ser informado uma única vez na comparação.");
+        ids[i] = id;
+    }
+
+    Console.WriteLine("Mediana de cinco repetições por caso, em milissegundos.");
+    return ids;
 }
 
 string EscolherArquivo()
